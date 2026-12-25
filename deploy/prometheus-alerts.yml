@@ -1,0 +1,31 @@
+groups:
+  - name: triad-governance
+    rules:
+      - alert: TriadGovernanceDown
+        expr: up{job="triad-governance"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "triad-governance instance is down"
+      - alert: TriadGovernanceReadyzFailing
+        expr: probe_success{job="triad-readyz"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "triad-governance /readyz is failing"
+      - alert: TriadGovernance5xx
+        expr: increase(triad_http_errors_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "triad-governance is returning 5xx responses"
+      - alert: TriadGovernanceTrafficMissing
+        expr: rate(triad_http_requests_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "no triad-governance requests observed for 10 minutes"

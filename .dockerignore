@@ -1,0 +1,11 @@
+target
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+review-output
+.ruff_cache
+.playwright-mcp
+dist
+node_modules

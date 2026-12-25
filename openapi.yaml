@@ -1,0 +1,735 @@
+openapi: 3.1.0
+info:
+  title: 三员权限管理平台接入接口
+  version: 0.1.0
+  description: 判定、受管操作与菜单契约。动作、资源类型与属性、下推能力与菜单目标由应用发布的能力清单登记，授权与策略规则按动作配置，个人授权可设有效期。应用必须先发布能力清单；未发布清单的应用判定、授权与菜单读取均不可用。列表授权由 filter 返回条件与执行方式：声明的下推能力只是性能提示，不能下推的条件由应用提交候选资源事实按 batch 判定。
+security:
+  - ApplicationCredential: []
+    SubjectAssertion: []
+paths:
+  /v1/decisions/check:
+    post:
+      operationId: checkDecision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, resource]
+              properties:
+                action: { type: string, minLength: 1, maxLength: 100 }
+                delegation:
+                  description: 后台或长任务的委托信息；on_behalf_of 必须等于断言主体。
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    task_id: { type: string, maxLength: 100 }
+                    agent: { type: string, maxLength: 100 }
+                    on_behalf_of: { type: string, maxLength: 100 }
+                resource:
+                  type: object
+                  description: |
+                    资源事实必须恰好包含能力清单为该动作声明的资源类型属性，类型必须匹配。
+                    不同应用与动作可声明不同的资源类型与属性。
+      responses:
+        '200':
+          description: 已持久化审计的允许或拒绝决定
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DecisionMetadata'
+                  - type: object
+                    required: [allowed, reason]
+                    properties:
+                      allowed: { type: boolean }
+                      reason: { enum: [allowed, account_inactive, inactive_resource, explicit_deny, no_matching_allow] }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '409': { description: 应用尚未发布能力清单（capability_not_published） }
+        '422':
+          description: |
+            动作未在能力清单中登记（unsupported_action），或资源事实与登记的资源类型不符
+            （invalid_resource_facts）
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/decisions/service-check:
+    post:
+      operationId: checkServiceIdentity
+      security:
+        - ApplicationCredential: []
+      description: |
+        应用服务身份（无人员主体）的判定，只适用主体为“服务身份”或“全部人员”的策略规则；
+        动作必须已授予服务身份且已在能力清单中登记。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, resource]
+              properties:
+                action: { type: string, minLength: 1, maxLength: 100 }
+                resource:
+                  type: object
+                  description: 必须恰好包含能力清单为该动作声明的资源类型属性。
+      responses:
+        '200':
+          description: 已持久化审计的允许或拒绝决定
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DecisionMetadata'
+                  - type: object
+                    required: [allowed, reason]
+                    properties:
+                      allowed: { type: boolean }
+                      reason: { enum: [allowed, account_inactive, inactive_resource, explicit_deny, no_matching_allow] }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 该动作未授予服务身份 }
+        '409': { description: 应用尚未发布能力清单（capability_not_published） }
+        '422': { description: 动作未登记或资源事实不符 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/decisions/filter:
+    post:
+      operationId: filterDecisionConditions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        '200':
+          description: |
+            对当前主体生效的允许与拒绝条件与执行方式。`execution.mode=pushdown` 时应用可直接用
+            完整 `filter` 在查询中过滤；`partial` 时 `execution.pushdown` 给出可安全下推的候选收窄
+            条件（`allow` 为 null 表示无法按允许条件收窄，`deny` 仅含可完整下推的明确禁止）；其余
+            条件必须对候选资源调用 `/v1/decisions/batch` 判定；`candidate` 时全部条件都通过候选判定。
+            无论哪种模式，授权过滤都必须在分页与计数前完成。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DecisionMetadata'
+                  - type: object
+                    required: [action, filter, execution]
+                    properties:
+                      action: { type: string }
+                      filter:
+                        type: object
+                        required: [subject, allow, deny]
+                        properties:
+                          subject: { type: string }
+                          allow: { type: array, items: { $ref: '#/components/schemas/Condition' } }
+                          deny: { type: array, items: { $ref: '#/components/schemas/Condition' } }
+                      execution:
+                        type: object
+                        required: [mode]
+                        properties:
+                          mode: { enum: [pushdown, partial, candidate] }
+                          pushdown:
+                            description: mode 为 pushdown 或 partial 时给出可下推的条件子集。
+                            type: object
+                            properties:
+                              allow:
+                                oneOf:
+                                  - type: array
+                                    items: { $ref: '#/components/schemas/Condition' }
+                                  - type: 'null'
+                              deny:
+                                type: array
+                                items: { $ref: '#/components/schemas/Condition' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '409': { description: 应用尚未发布能力清单（capability_not_published） }
+        '422': { description: 动作未登记 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/decisions/batch:
+    post:
+      operationId: batchDecisions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, resources]
+              properties:
+                action: { type: string, minLength: 1, maxLength: 100 }
+                resources:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    description: 每项必须恰好包含能力清单为该动作声明的资源类型属性。
+      responses:
+        '200':
+          description: 同一策略与授权版本快照下逐项判定，每项均已持久化审计并按批次 ID 关联
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DecisionMetadata'
+                  - type: object
+                    required: [results]
+                    properties:
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, allowed, reason, decision_id]
+                          properties:
+                            id: { type: string }
+                            allowed: { type: boolean }
+                            reason: { enum: [allowed, account_inactive, inactive_resource, explicit_deny, no_matching_allow] }
+                            decision_id: { type: string, format: uuid }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '422': { description: 动作未登记、资源事实不符、查询能力版本无效，或批量超过 100 项 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/apps/{app_id}/menu:
+    get:
+      operationId: getPersonalMenu
+      parameters:
+        - { name: app_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+      responses:
+        '200':
+          description: 当前人员在该应用下可见的已发布菜单树及发布版本
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DecisionMetadata'
+                  - type: object
+                    required: [menu, menu_version, capability_version]
+                    properties:
+                      menu_version: { type: integer, format: int64, minimum: 0 }
+                      capability_version: { type: integer, format: int64, minimum: 0 }
+                      menu:
+                        type: array
+                        items: { $ref: '#/components/schemas/MenuEntry' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 路径中的应用与凭据所属应用不一致 }
+        '422': { description: 应用标识无效 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/apps/{app_id}/capability:
+    get:
+      operationId: getApplicationCapability
+      parameters:
+        - { name: app_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+      responses:
+        '200':
+          description: 该应用当前生效的能力清单及发布版本；未发布时返回 409 capability_not_published
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DecisionMetadata'
+                  - type: object
+                    required: [application_id, version, manifest]
+                    properties:
+                      application_id: { type: string }
+                      version: { type: integer, format: int64, minimum: 0 }
+                      published_at: { type: string }
+                      manifest: { $ref: '#/components/schemas/CapabilityManifest' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 路径中的应用与凭据所属应用不一致 }
+        '422': { description: 应用标识无效 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/apps/{app_id}/sso/exchange:
+    post:
+      operationId: exchangeSsoCode
+      parameters:
+        - { name: app_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, redirect_uri]
+              properties:
+                code: { type: string, minLength: 43, maxLength: 43 }
+                redirect_uri: { type: string, maxLength: 250 }
+      responses:
+        '200':
+          description: 一次性授权码换取平台人员身份；平台同时自动建立 subject 对应的应用身份绑定，应用后续断言应使用返回的 subject
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subject, person_id, username, organization_id, authorization_version]
+                properties:
+                  subject: { type: string, description: "平台自动绑定的应用主体，形如 sso:<person_id>" }
+                  person_id: { type: string, format: uuid }
+                  username: { type: string }
+                  organization_id: { type: [string, 'null'], format: uuid }
+                  authorization_version: { type: integer, format: int64 }
+        '401': { description: 应用凭据无效或应用已停用 }
+        '422': { description: 授权码无效、已使用、过期或回调地址不匹配 }
+        '503': { description: 统一登录暂不可用 }
+  /scim/v2/Users:
+    get:
+      operationId: scimListUsers
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: startIndex, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: count, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        '200': { description: SCIM ListResponse }
+        '401': { description: 同步凭据无效或身份源已停用 }
+    post:
+      operationId: scimCreateUser
+      security:
+        - SourceCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userName]
+              properties:
+                userName: { type: string }
+                externalId: { type: string }
+                active: { type: boolean }
+                password:
+                  type: string
+                  minLength: 12
+                  maxLength: 128
+                  description: 可选；提供时为该人员开通统一登录账号，首次登录必须修改口令
+      responses:
+        '201': { description: 已创建人员并绑定外部身份；携带 password 时同时开通统一登录账号 }
+        '400': { description: 字段无效 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '409': { description: 主体或用户名已存在 }
+  /scim/v2/Users/{id}:
+    get:
+      operationId: scimReadUser
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: SCIM User }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '404': { description: 用户不存在 }
+    put:
+      operationId: scimReplaceUser
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userName]
+              properties:
+                userName: { type: string }
+                externalId: { type: string }
+                active: { type: boolean }
+                password:
+                  type: string
+                  minLength: 12
+                  maxLength: 128
+                  description: 可选；提供时创建或重置统一登录账号口令，并强制下次登录修改
+      responses:
+        '200': { description: 已更新；携带 password 时同步创建或重置统一登录账号 }
+        '400': { description: 字段无效 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '404': { description: 用户不存在 }
+        '409': { description: 用户名已被占用，或受保护账号不允许通过 SCIM 重置口令 }
+    delete:
+      operationId: scimDeleteUser
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 人员已停用 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '404': { description: 用户不存在 }
+  /scim/v2/Groups:
+    get:
+      operationId: scimListGroups
+      security:
+        - SourceCredential: []
+      responses:
+        '200': { description: SCIM ListResponse }
+        '401': { description: 同步凭据无效或身份源已停用 }
+    post:
+      operationId: scimCreateGroup
+      security:
+        - SourceCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName]
+              properties:
+                displayName: { type: string }
+                members:
+                  type: array
+                  items:
+                    type: object
+                    required: [value]
+                    properties:
+                      value: { type: string }
+      responses:
+        '201': { description: 已创建群组并加入成员 }
+        '400': { description: 字段无效或成员不属于该身份源 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+  /scim/v2/Groups/{id}:
+    get:
+      operationId: scimReadGroup
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: SCIM Group }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '404': { description: 群组不存在 }
+    put:
+      operationId: scimReplaceGroup
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 已更新名称与成员 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '404': { description: 群组不存在 }
+    delete:
+      operationId: scimDeleteGroup
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 群组已删除 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '404': { description: 群组不存在 }
+  /v1/identity-sources/{source_id}/sync:
+    post:
+      operationId: syncExternalIdentities
+      security:
+        - SourceCredential: []
+      parameters:
+        - { name: source_id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identities]
+              properties:
+                identities:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [subject, username]
+                    properties:
+                      subject: { type: string, minLength: 1, maxLength: 250 }
+                      username: { type: string, minLength: 1, maxLength: 100 }
+                      organization_id: { type: [string, 'null'], format: uuid }
+                      password:
+                        type: string
+                        minLength: 12
+                        maxLength: 128
+                        description: 可选；人员尚无统一登录账号时开通账号并标记首次登录必须修改口令；已有账号不会被覆盖
+      responses:
+        '200':
+          description: 已按主体绑定或创建人员；同一主体重复推送不会重复创建；携带 password 时按需开通统一登录账号
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source_id, created, bound, unchanged, accounts_created]
+                properties:
+                  source_id: { type: string }
+                  created: { type: integer }
+                  bound: { type: integer }
+                  unchanged: { type: integer }
+                  accounts_created: { type: integer }
+                  authorization_version: { type: integer, format: int64 }
+        '401': { description: 同步凭据无效或身份源已停用 }
+        '409': { description: 主体绑定冲突，需在控制台重新绑定 }
+        '422': { description: 身份列表为空、超过上限或字段无效 }
+        '503': { description: 同步暂不可用 }
+  /v1/operations:
+    post:
+      operationId: submitManagedOperation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, target, idempotency_key]
+              properties:
+                action: { type: string, minLength: 1, maxLength: 100 }
+                target: { type: string, minLength: 1, maxLength: 250 }
+                summary: { type: object }
+                expected_resource_version: { type: string, maxLength: 100 }
+                idempotency_key: { type: string, minLength: 1, maxLength: 100 }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: 已登记的受管操作；相同幂等键与参数返回同一操作
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedOperation' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '409': { description: 同一幂等键的参数与已登记操作不一致 }
+        '422': { description: 字段无效，或动作未在该应用的能力清单中登记 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/operations/{operation_id}:
+    get:
+      operationId: getManagedOperation
+      parameters:
+        - { name: operation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 操作当前状态与回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedOperation' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 操作不属于当前应用 }
+        '404': { description: 操作不存在 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/operations/{operation_id}/claim:
+    post:
+      operationId: claimManagedOperation
+      parameters:
+        - { name: operation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: |
+            执行授权已核销，操作进入执行中；重复核销返回既有状态。发起人或应用被停用后，
+            响应中的 cancel_requested 为 true，应用应放弃未提交的业务事务并回传回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedOperation' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 操作不属于当前应用 }
+        '409': { description: 操作未获批准、已过期、已请求取消或核销人不是获准执行人 }
+        '404': { description: 操作不存在 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/operations/{operation_id}/receipt:
+    post:
+      operationId: receiptManagedOperation
+      parameters:
+        - { name: operation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { enum: [applied, failed] }
+                result: {}
+                resource_version: { type: string, maxLength: 100 }
+                error: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: 回执已持久化；相同回执重复提交返回既有结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedOperation' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 操作不属于当前应用 }
+        '409': { description: 操作不在执行中，或回执与已持久化结果不一致 }
+        '404': { description: 操作不存在 }
+        '422': { description: 回执字段无效 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+  /v1/operations/{operation_id}/withdraw:
+    post:
+      operationId: withdrawManagedOperation
+      parameters:
+        - { name: operation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 操作已撤回
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedOperation' }
+        '401': { $ref: '#/components/responses/IdentityInvalid' }
+        '403': { description: 操作不属于当前应用，或撤回人不是发起人 }
+        '409': { description: 操作已进入执行或已终结 }
+        '404': { description: 操作不存在 }
+        '503': { $ref: '#/components/responses/DecisionUnavailable' }
+components:
+  securitySchemes:
+    SourceCredential:
+      type: http
+      scheme: bearer
+    ApplicationCredential: { type: http, scheme: bearer }
+    SubjectAssertion: { type: apiKey, in: header, name: X-Triad-Identity }
+  responses:
+    IdentityInvalid:
+      description: 应用凭据、身份断言或人员绑定无效
+    DecisionUnavailable:
+      description: 无法实时判定或持久化审计，接入端关闭对应受保护访问
+  schemas:
+    DecisionMetadata:
+      type: object
+      required: [decision_id, policy_version, policy_release, authorization_version]
+      properties:
+        decision_id: { type: string, format: uuid }
+        policy_version: { const: 1 }
+        policy_release: { type: integer, format: int64, minimum: 0 }
+        authorization_version: { type: integer, format: int64, minimum: 1 }
+    CapabilityManifest:
+      type: object
+      required: [actions, resource_types]
+      properties:
+        actions:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id, resource_type]
+            properties:
+              id: { type: string }
+              resource_type: { type: string }
+              pushdown:
+                description: |
+                  可选性能提示：该动作的列表查询原生可执行的属性与比较方式。缺省或未覆盖的条件
+                  不会阻止保存规则或授权，而是要求应用对候选资源调用 /v1/decisions/batch 做判定。
+                type: object
+                required: [attributes, ops]
+                properties:
+                  attributes: { type: array, minItems: 1, items: { type: string } }
+                  ops: { type: array, minItems: 1, items: { enum: [eq, in, eq_subject] } }
+        resource_types:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id, attributes]
+            properties:
+              id: { type: string }
+              attributes:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  required: [name, type, source]
+                  properties:
+                    name: { type: string }
+                    type: { enum: [string, uuid, boolean, integer] }
+                    source: { type: string }
+                    nullable: { type: boolean, default: false }
+        menu_targets:
+          type: array
+          items:
+            type: object
+            required: [page]
+            properties:
+              page: { type: string }
+        menu_items:
+          description: 应用登记的菜单项，与集团新建的菜单项进入同一菜单树；标识不得与已发布菜单项冲突。
+          type: array
+          items:
+            type: object
+            required: [id, label, page]
+            properties:
+              id: { type: string }
+              parent_id: { type: string }
+              label: { type: string }
+              page: { type: string }
+              position: { type: integer, default: 0 }
+              visible_to: { enum: [all, organization], default: all }
+              organization_id: { type: string, format: uuid }
+    Condition:
+      type: object
+      required: [all]
+      properties:
+        all:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [op, attribute]
+            properties:
+              op: { enum: [eq, in, eq_subject] }
+              attribute: { type: string }
+              value: {}
+              values: { type: array, items: {} }
+    ManagedOperation:
+      type: object
+      required: [operation_id, application_id, action, target, status]
+      properties:
+        operation_id: { type: string, format: uuid }
+        application_id: { type: string }
+        action: { type: string }
+        target: { type: string }
+        summary: { type: object }
+        expected_resource_version: { type: [string, 'null'] }
+        reason: { type: string }
+        status: { enum: [pending, approved, executing, applied, failed, rejected, withdrawn] }
+        decision_reason: { type: string }
+        created_at: { type: string }
+        decided_at: { type: [string, 'null'] }
+        expires_at: { type: [string, 'null'] }
+        claimed_at: { type: [string, 'null'] }
+        receipt: { type: [object, 'null'] }
+        receipt_at: { type: [string, 'null'] }
+        execution_error: { type: string }
+        cancel_requested: { type: boolean }
+        cancel_reason: { type: string }
+        authorization_version: { type: integer, format: int64, minimum: 1 }
+    MenuEntry:
+      type: object
+      required: [id, label, page, children]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        page: { type: string }
+        children:
+          type: array
+          items: { $ref: '#/components/schemas/MenuEntry' }
+    WorkspaceScope:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { const: workspace }
+            id: { type: string }
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { const: organization }
+            id: { type: string, format: uuid }
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { enum: [owner, active_member] }

@@ -1,0 +1,23 @@
+[Unit]
+Description=Triad governance platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=triad
+Group=triad
+EnvironmentFile=/etc/triad/triad.env
+ExecStart=/usr/local/bin/triad-governance serve
+Restart=always
+RestartSec=2
+# The service must not outlive a hung database connection.
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/triad
+
+[Install]
+WantedBy=multi-user.target

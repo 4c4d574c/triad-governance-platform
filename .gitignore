@@ -1,0 +1,8 @@
+/target/
+/.env
+/.ruff_cache/
+/.playwright-mcp/
+/__pycache__/
+*.pyc
+/dist/
+/node_modules/
